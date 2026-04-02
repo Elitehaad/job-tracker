@@ -1,0 +1,106 @@
+name: Cypress E2E Tests
+
+# Run this workflow on every push and pull request to main
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  cypress-run:
+    runs-on: ubuntu-latest
+
+    # Spin up a PostgreSQL database for the tests
+    services:
+      db:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: jobtracker
+          POSTGRES_PASSWORD: jobtracker123
+          POSTGRES_DB: jobtracker
+        ports:
+          - 5432:5432
+        # Wait until postgres is ready before running tests
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      # 1. Checkout the code
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # 2. Set up Node.js
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      # 3. Install all dependencies (root + backend + frontend)
+      - name: Install dependencies
+        run: npm run install:all
+
+      # 4. Set up backend environment variables
+      - name: Create backend .env
+        run: |
+          echo 'DATABASE_URL="postgresql://jobtracker:jobtracker123@localhost:5432/jobtracker"' > backend/.env
+          echo 'JWT_SECRET="ci-test-secret-key"' >> backend/.env
+          echo 'JWT_EXPIRES_IN="7d"' >> backend/.env
+          echo 'PORT=3001' >> backend/.env
+          echo 'CLIENT_URL="http://localhost:5173"' >> backend/.env
+
+      # 5. Generate Prisma client and run migrations
+      - name: Run database migrations
+        run: |
+          cd backend
+          npx prisma generate
+          npx prisma migrate deploy
+
+      # 6. Seed the database with demo data
+      - name: Seed database
+        run: |
+          cd backend
+          node prisma/seed.js
+
+      # 7. Start the backend server in the background
+      - name: Start backend
+        run: |
+          cd backend
+          npm start &
+          npx wait-on http://localhost:3001/api/health
+
+      # 8. Start the frontend in the background
+      - name: Start frontend
+        run: |
+          cd frontend
+          npm run build
+          npm run preview -- --port 5173 &
+          npx wait-on http://localhost:5173
+
+      # 9. Run Cypress tests
+      - name: Run Cypress tests
+        uses: cypress-io/github-action@v6
+        with:
+          browser: chrome
+          headed: false
+          config: baseUrl=http://localhost:5173
+
+      # 10. Upload screenshots on failure (helps debug)
+      - name: Upload screenshots on failure
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cypress-screenshots
+          path: cypress/screenshots
+
+      # 11. Upload videos always
+      - name: Upload test videos
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cypress-videos
+          path: cypress/videos
